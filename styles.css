@@ -725,6 +725,52 @@ button {
   align-items: center;
 }
 
+/* ─── Glass button (GlassButton.tsx): round icon button. ─── */
+.glass-button {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: var(--glass-text-primary);
+  cursor: pointer;
+  outline: none;
+  transition: background 120ms ease;
+}
+
+.glass-button:hover:not(:disabled) {
+  background: var(--glass-bg-hover);
+}
+
+.glass-button:active:not(:disabled) {
+  background: var(--glass-bg-active);
+}
+
+.glass-button:focus-visible {
+  box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.35);
+}
+
+.glass-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.glass-button-primary {
+  width: 34px;
+  height: 34px;
+  background: var(--glass-text-primary);
+  color: var(--glass-bg-window);
+}
+
+.glass-button-primary:hover:not(:disabled),
+.glass-button-primary:active:not(:disabled) {
+  background: #ffffff;
+}
+
 /* ─── Glass slider: macOS-style slider. ───
    Thin track with an accent fill and a wide white stadium thumb; optional
    leading/trailing icons flank the track. Click anywhere to jump, drag to

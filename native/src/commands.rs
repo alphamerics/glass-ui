@@ -161,9 +161,10 @@ pub fn sync_menu_glasses(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, MenuGlassManager>,
     keys: Vec<String>,
-) {
+) -> Result<(), String> {
     let host = window.hwnd().map(|hwnd| hwnd.0 as isize).unwrap_or(0);
     state.sync_glasses(&keys, host);
+    Ok(())
 }
 
 /// Animates (or re-states) a menu glass's CSS-style transform: the drawn

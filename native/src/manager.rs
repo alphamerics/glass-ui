@@ -220,9 +220,7 @@ fn release_and_present_metaball_group(
 ) {
     let host = overlay.0 as isize;
     for glass in glasses.values_mut() {
-        if glass.host == host
-            && glass.metaball.is_some()
-            && glass.metaball_generation >= generation
+        if glass.host == host && glass.metaball.is_some() && glass.metaball_generation >= generation
         {
             glass.surface.release_frame_gate();
             let _ = glass.surface.present_now();
@@ -390,6 +388,9 @@ pub struct MenuGlassManager {
     /// is a property of the menu, not of one surface life. Removed when
     /// the menu closes.
     transforms: Mutex<HashMap<String, GlassTransformAnimation>>,
+    /// Set by the host while it positions glass natively; see
+    /// [`Self::set_layout_locked`].
+    layout_locked: std::sync::atomic::AtomicBool,
 }
 
 unsafe impl Send for MenuGlassManager {}
@@ -595,11 +596,7 @@ fn transform_target_rect(rect: [f32; 4], spec: &GlassTransformAnimation) -> [f32
 /// (the `±0.5` terms re-anchor the scale from bottom-center to center; the
 /// offset is applied unscaled by the shader, so the translate lands
 /// exactly regardless of the scale).
-fn css_transform_to_engine(
-    canvas: [f32; 4],
-    scale: [f64; 2],
-    translate: [f64; 2],
-) -> [f32; 4] {
+fn css_transform_to_engine(canvas: [f32; 4], scale: [f64; 2], translate: [f64; 2]) -> [f32; 4] {
     let height = canvas[3].max(1.0);
     let scale_x = scale[0] as f32;
     // CSS scale(0) would collapse the shape onto its anchor; the shader's
@@ -646,7 +643,16 @@ impl MenuGlassManager {
             spring: Arc::new(Mutex::new(MenuSpring::default())),
             metaball_fields: Mutex::new(HashMap::new()),
             transforms: Mutex::new(HashMap::new()),
+            layout_locked: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// While locked, web UI rect pushes for already-open surfaces are
+    /// ignored, so a host that positions glass natively (a resize drag) is
+    /// not overridden by the webview's slower layout measurements.
+    pub fn set_layout_locked(&self, locked: bool) {
+        self.layout_locked
+            .store(locked, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Sets the callback invoked when a pending group is revealed (the host
@@ -675,11 +681,7 @@ impl MenuGlassManager {
     /// generation for the present-sync gate to pair them (only a real
     /// content change advances it). Stored canonically (balls sorted) since
     /// each surface's copy carries its own ball first.
-    fn metaball_generation_for(
-        &self,
-        host: isize,
-        field: &MetaballFieldState,
-    ) -> u64 {
+    fn metaball_generation_for(&self, host: isize, field: &MetaballFieldState) -> u64 {
         let mut canon = field.balls.clone();
         // f32 has no Ord; compare element-wise with the IEEE total order so
         // the canonical copy is a stable key (bit pattern, NaN included).
@@ -1051,6 +1053,20 @@ impl MenuGlassManager {
         metaball: Option<MetaballPush>,
         material: Option<GlassMaterialOverride>,
     ) -> Result<(), String> {
+        // While the host owns the layout (a native resize drag), the web UI's
+        // lagging measurements of an existing surface must not fight it.
+        if rect.is_some()
+            && self
+                .layout_locked
+                .load(std::sync::atomic::Ordering::Relaxed)
+            && self
+                .glasses
+                .lock()
+                .expect("menu glasses lock poisoned")
+                .contains_key(key)
+        {
+            return Ok(());
+        }
         let metaball = metaball.map(|push| MetaballFieldState {
             ball_radius: push.ball_radius,
             balls: push
@@ -1229,12 +1245,12 @@ impl MenuGlassManager {
                         // canvas, so a canvas change re-applies it (CSS
                         // semantics: the transform rides the element, not
                         // one canvas size).
-                        if let Some(spec) =
-                            self.transforms
-                                .lock()
-                                .expect("transforms lock poisoned")
-                                .get(key)
-                                .cloned()
+                        if let Some(spec) = self
+                            .transforms
+                            .lock()
+                            .expect("transforms lock poisoned")
+                            .get(key)
+                            .cloned()
                         {
                             Self::apply_transform_spec(glass, &spec, true);
                         }
@@ -1308,12 +1324,8 @@ impl MenuGlassManager {
                     if glass.fade != glass_fade || glass.material != material {
                         glass.fade = glass_fade;
                         glass.material = material;
-                        let params = self.seed_params(
-                            glass.small,
-                            rect[3],
-                            glass_fade,
-                            glass.material,
-                        );
+                        let params =
+                            self.seed_params(glass.small, rect[3], glass_fade, glass.material);
                         seed_surface(
                             &mut glass.surface,
                             params,
@@ -1374,9 +1386,7 @@ impl MenuGlassManager {
                             }) {
                                 Ok(()) => Some(recycled),
                                 Err(error) => {
-                                    eprintln!(
-                                        "glass-ui menu glass re-anchor failed: {error}"
-                                    );
+                                    eprintln!("glass-ui menu glass re-anchor failed: {error}");
                                     None
                                 }
                             }
@@ -1393,9 +1403,7 @@ impl MenuGlassManager {
                             // identity — the surface is fully collapsed
                             // (invisible), so the reset cannot pop visually.
                             // A spec this key holds re-applies below.
-                            let _ = recycled
-                                .surface
-                                .set_shape_transform([1.0, 1.0, 0.0, 0.0]);
+                            let _ = recycled.surface.set_shape_transform([1.0, 1.0, 0.0, 0.0]);
                             recycled.animated_transform = None;
                             recycled
                         }
@@ -1428,9 +1436,8 @@ impl MenuGlassManager {
                                     Some(0),
                                 )?;
                                 if !group_coherent {
-                                    surface.gate_frame(
-                                        std::time::Instant::now() + METABALL_GATE_HOLD,
-                                    );
+                                    surface
+                                        .gate_frame(std::time::Instant::now() + METABALL_GATE_HOLD);
                                 } else {
                                     let _ = surface.present_now();
                                 }
@@ -1538,10 +1545,7 @@ impl MenuGlassManager {
                 // class, fade style or material override than its previous
                 // life; re-seed its material when any of them changed.
                 let small = group.is_some();
-                if glass.small != small
-                    || glass.fade != glass_fade
-                    || glass.material != material
-                {
+                if glass.small != small || glass.fade != glass_fade || glass.material != material {
                     glass.small = small;
                     glass.fade = glass_fade;
                     glass.material = material;
@@ -1654,10 +1658,7 @@ impl MenuGlassManager {
         // manager operations and future host-scoping needs.
         let _ = overlay;
         let previous = {
-            let mut transforms = self
-                .transforms
-                .lock()
-                .expect("transforms lock poisoned");
+            let mut transforms = self.transforms.lock().expect("transforms lock poisoned");
             let previous = transforms.get(key).cloned();
             transforms.insert(key.to_owned(), animation.clone());
             previous
@@ -1694,14 +1695,12 @@ impl MenuGlassManager {
                     previous_canvas[0] - canvas[0],
                     previous_canvas[1] - canvas[1],
                 ];
-                glass
-                    .surface
-                    .set_anchor_keep_z(SurfaceAnchor::Rect {
-                        offset_x: canvas[0],
-                        offset_y: canvas[1],
-                        width: canvas[2],
-                        height: canvas[3],
-                    })?;
+                glass.surface.set_anchor_keep_z(SurfaceAnchor::Rect {
+                    offset_x: canvas[0],
+                    offset_y: canvas[1],
+                    width: canvas[2],
+                    height: canvas[3],
+                })?;
                 glass.canvas = canvas;
                 if origin_delta.iter().any(|d| d.abs() >= 0.5) {
                     let stored = glass.shape_rect.unwrap_or([
@@ -1998,10 +1997,7 @@ impl MenuGlassManager {
         for key in stale {
             // The close path: collapse to the end, then park for reuse.
             let closed = {
-                let mut glasses =
-                    self.glasses
-                        .lock()
-                        .expect("menu glasses lock poisoned");
+                let mut glasses = self.glasses.lock().expect("menu glasses lock poisoned");
                 glasses.remove(&key)
             };
             if let Some(mut glass) = closed {
@@ -2112,6 +2108,72 @@ impl MenuGlassManager {
         }
     }
 
+    /// Re-anchors every plain (non-metaball) glass of `host` to the rect
+    /// `layout` derives from the host's current window size, without waiting
+    /// for the web UI to measure and push the new element rect. A native
+    /// layout that mirrors the DOM's keeps glass locked to the window while
+    /// it is being resized; the web UI's later push finds the rect unchanged.
+    pub fn reanchor_host_glass(
+        &self,
+        host: isize,
+        bounds: Option<windows::Win32::Foundation::RECT>,
+        blocking: bool,
+        layout: impl Fn(i32, i32) -> Option<[f32; 4]>,
+    ) -> bool {
+        let mut window = windows::Win32::Foundation::RECT::default();
+        if unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetWindowRect(
+                HWND(host as *mut _),
+                &mut window,
+            )
+        }
+        .is_err()
+        {
+            return true;
+        }
+        // `bounds` is where the host is about to be (a resize in progress):
+        // offsets are expressed against the host's CURRENT origin, so shift
+        // them by the pending move.
+        let target = bounds.unwrap_or(window);
+        let Some(rect) = layout(target.right - target.left, target.bottom - target.top) else {
+            return true;
+        };
+        let rect = [
+            rect[0] + (target.left - window.left) as f32,
+            rect[1] + (target.top - window.top) as f32,
+            rect[2],
+            rect[3],
+        ];
+        let anchor = SurfaceAnchor::Rect {
+            offset_x: rect[0],
+            offset_y: rect[1],
+            width: rect[2],
+            height: rect[3],
+        };
+        // UI-thread callers (`blocking` false, or a resize drag inside the
+        // sizing message) must not wait on a lock a worker holds while it
+        // sends messages to that thread; they skip and report failure.
+        let glasses = if bounds.is_some() || !blocking {
+            self.glasses.try_lock().ok()
+        } else {
+            self.glasses.lock().ok()
+        };
+        let Some(mut glasses) = glasses else {
+            return false;
+        };
+        for glass in glasses
+            .values_mut()
+            .filter(|glass| glass.host == host && glass.metaball.is_none())
+        {
+            if glass.surface.set_anchor_keep_z(anchor.clone()).is_ok() {
+                glass.rect = rect;
+                glass.canvas = rect;
+                let _ = glass.surface.set_corner_radius(glass.radius);
+            }
+        }
+        true
+    }
+
     /// Host-scoped bounds re-sync: re-anchors and re-pins only THIS host's
     /// glasses. The generic [`Self::sync_bounds`] re-anchors everything
     /// against ONE host, which is only correct for single-window apps — a
@@ -2136,6 +2198,53 @@ impl MenuGlassManager {
                 let _ = glass.surface.sync_bounds(host);
             }
         }
+    }
+
+    /// Non-blocking [`Self::sync_bounds`] for the UI thread: returns false
+    /// (and does nothing) if a worker currently holds the glass locks.
+    pub fn try_sync_bounds(&self, overlay: HWND) -> bool {
+        let (Ok(mut glasses), Ok(mut recycled)) =
+            (self.glasses.try_lock(), self.recycled.try_lock())
+        else {
+            return false;
+        };
+        let mut ordered: Vec<&mut MenuGlass> = glasses.values_mut().collect();
+        ordered.sort_by_key(|glass| match glass.metaball {
+            Some(_) => 0,
+            None => 1,
+        });
+        for glass in ordered {
+            let _ = glass.surface.sync_bounds(overlay.0 as isize);
+        }
+        for glass in recycled.iter_mut() {
+            let _ = glass.surface.sync_bounds(overlay.0 as isize);
+        }
+        true
+    }
+
+    /// Non-blocking [`Self::sync_host_bounds`] for the UI thread: returns
+    /// false (and does nothing) if a worker currently holds the glass locks.
+    pub fn try_sync_host_bounds(&self, host: isize) -> bool {
+        let (Ok(mut glasses), Ok(mut recycled)) =
+            (self.glasses.try_lock(), self.recycled.try_lock())
+        else {
+            return false;
+        };
+        let mut ordered: Vec<&mut MenuGlass> = glasses
+            .values_mut()
+            .filter(|glass| glass.host == host)
+            .collect();
+        ordered.sort_by_key(|glass| match glass.metaball {
+            Some(_) => 0,
+            None => 1,
+        });
+        for glass in ordered {
+            let _ = glass.surface.sync_bounds(host);
+        }
+        for glass in recycled.iter_mut().filter(|glass| glass.host == host) {
+            let _ = glass.surface.sync_bounds(host);
+        }
+        true
     }
 
     /// Destroys every menu glass (open + pooled). Called on app exit.

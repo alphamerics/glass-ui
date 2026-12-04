@@ -44,6 +44,7 @@ export function GlassSlider({
   step = 1,
   onChange,
   onCommit,
+  onHover,
   disabled = false,
   label,
   leadingIcon,
@@ -59,6 +60,8 @@ export function GlassSlider({
   onChange?: (value: number) => void;
   /** Fires once when a drag/click gesture ends. */
   onCommit?: (value: number) => void;
+  /** Fires while the pointer hovers the track (not pressed), and with null on leave. */
+  onHover?: (hover: { value: number; clientX: number } | null) => void;
   disabled?: boolean;
   label?: string;
   leadingIcon?: ReactNode;
@@ -155,6 +158,12 @@ export function GlassSlider({
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pressedHere = pointerRef.current === event.pointerId;
+    if (onHover && !disabled && (pointerRef.current < 0 || (pressedHere && dragModeRef.current))) {
+      const rect = trackRef.current?.getBoundingClientRect();
+      const clientX = rect ? clamp(event.clientX, rect.left, rect.right) : event.clientX;
+      onHover({ value: valueFromClientX(event.clientX), clientX });
+    }
     if (disabled || pointerRef.current !== event.pointerId) {
       return;
     }
@@ -178,6 +187,17 @@ export function GlassSlider({
     }
     pointerRef.current = -1;
     window.clearTimeout(holdTimerRef.current);
+    // Pointer capture suppresses leave events, so check where it was released.
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (
+      cancel ||
+      event.clientX < bounds.left ||
+      event.clientX > bounds.right ||
+      event.clientY < bounds.top ||
+      event.clientY > bounds.bottom
+    ) {
+      onHover?.(null);
+    }
     const next = valueFromClientX(event.clientX);
     if (dragModeRef.current) {
       dragModeRef.current = false;
@@ -236,6 +256,7 @@ export function GlassSlider({
       tabIndex={disabled ? -1 : 0}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
+      onPointerLeave={() => onHover?.(null)}
       onPointerUp={(event) => endPress(event, false)}
       onPointerCancel={(event) => endPress(event, true)}
       onKeyDown={(event) => {

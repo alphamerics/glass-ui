@@ -26,6 +26,8 @@ export { LiquidDropdown } from "./LiquidDropdown";
 export type { LiquidDropdownItem } from "./LiquidDropdown";
 export { LiquidMenuItems } from "./LiquidMenuItems";
 export type { LiquidMenuItem } from "./LiquidMenuItems";
+export { Dropdown } from "./Dropdown";
+export type { DropdownEntry, DropdownProps } from "./Dropdown";
 export { Modal } from "./Modal";
 export { GlassCard } from "./GlassCard";
 export type { GlassShape } from "./GlassCard";
@@ -33,6 +35,7 @@ export { GlassSidebar } from "./GlassSidebar";
 export type { GlassSidebarItem, GlassSidebarProps } from "./GlassSidebar";
 export { GlassList, GlassListItem } from "./GlassList";
 export { GlassSlider } from "./GlassSlider";
+export { GlassButton } from "./GlassButton";
 export { GlassSwitch } from "./GlassSwitch";
 export {
   positionMenuGlass,

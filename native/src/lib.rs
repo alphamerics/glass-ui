@@ -24,6 +24,11 @@ pub mod manager;
 #[cfg(feature = "tauri")]
 pub mod commands;
 
+#[cfg(feature = "tauri")]
+pub mod host_follow;
+#[cfg(feature = "tauri")]
+pub use host_follow::HostFollower;
+
 pub use liquid_glass::RevealAnimation;
 pub use manager::{
     small_surface_params, spring_constants, spring_step, GlassMaterialOverride,
